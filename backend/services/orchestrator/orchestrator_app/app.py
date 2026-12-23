@@ -95,6 +95,7 @@ from orchestrator_app.grpc_client import (
     pick_default_interface as _pick_default_interface,
     resolve_runtime_name,
     runtime_device_name as _runtime_device_name,
+    runtime_node_name as _runtime_node_name,
     runtime_link_key as _runtime_link_key,
 )
 
@@ -103,6 +104,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 from orchestrator_app.setup_report import parse_setup_report, start_message
+from orchestrator_app.station_names import station_runtime_name
 from orchestrator_app.stop_tasks import StopTaskManager
 
 # Event handler instance used by RabbitMQ consumer callbacks (initialized on startup).
@@ -11025,7 +11027,9 @@ async def get_emulation_shell_info(emulation_id: str):
                 'id': device_id,
                 'name': device_name,
                 'device_type': device_type,
-                'runtime_name': _runtime_device_name(device_id, device_name),
+                'runtime_name': _runtime_node_name({
+                    'id': device_id, 'name': device_name, 'type': device_type, 'properties': props
+                }),
                 'ip': ip,
                 'properties': props,
                 'interfaces': [],
@@ -11810,7 +11814,7 @@ async def add_device_to_emulation(
         logger.info(f"Adding device {device_name} (type: {device_type}) to emulation for topology {topology_id}")
 
         node_id_value = str(device_id) if device_id else ''
-        runtime_name = resolve_runtime_name(node_id_value, device_name, client=client)
+        runtime_name = resolve_runtime_name(node_id_value, device_name, client=client, device_type=device_type)
         if client:
             existing_names = set(client.node_id_to_runtime.values())
             if runtime_name in existing_names:
@@ -11929,14 +11933,8 @@ async def add_device_to_emulation(
             response = client.stub.AddAccessPoint(request, timeout=grpc_rpc_timeout_s)
 
         elif device_type.lower() == 'station':
-            # SkyFabric: mn-wifi appends "-wlan0" to a station's node name, and Linux
-            # IFNAMSIZ caps interface names at 15 chars, so a wifi station runtime name
-            # must be <=9. The build-time path already caps via _allocate_docker_runtime_name;
-            # a live-added (not pre-registered) VNF can arrive here with a longer sanitized
-            # or dedup-suffixed name, so re-derive a deterministic <=9 char name in that case.
-            if len(runtime_name) > 9:
-                seed = node_id_value or device_name or runtime_name
-                runtime_name = 'w' + hashlib.sha1(seed.encode()).hexdigest()[:8]
+            # The suffix of a clashing name, or a name cached before, can be too long.
+            runtime_name = station_runtime_name(runtime_name, runtime_name)
             request = emulation_pb2.AddStationRequest(
                 name=runtime_name,
                 ssid=device_properties.get('ssid', ''),
@@ -12076,11 +12074,7 @@ async def remove_device_from_emulation(
     try:
         client = client or require_grpc_client(topology_id=topology_id)
         grpc_rpc_timeout_s = _grpc_runtime_timeout_seconds()
-        runtime_name = None
-        if device_id and client:
-            runtime_name = client.node_id_to_runtime.get(device_id)
-        if not runtime_name:
-            runtime_name = _runtime_device_name(device_id, device_name)
+        runtime_name = resolve_runtime_name(device_id, device_name, client=client)
 
         logger.info(f"Removing device {runtime_name} (display: {device_name}) from emulation for topology {topology_id}")
 

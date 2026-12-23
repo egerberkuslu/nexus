@@ -140,6 +140,7 @@ ContainernetCLI = CLI
 from mn_wifi.link import WirelessLink
 
 from device_handler import DeviceHandler
+from station_names import STATION_NAME_MAX_LEN, station_runtime_name
 
 # Import snapshot managers
 try:
@@ -314,13 +315,12 @@ class EmulationManager:
         # topology identifier into the name.
         kind_char = (kind or "d")[0].lower()
         topo_seed = self.topology_id or self.emulation_id or "caduceus"
-        digest = hashlib.sha1(f"{topo_seed}:{original_name}:{kind_char}".encode()).hexdigest()[:9]
-        # SkyFabric: wifi DockerSta names get a "-wlan0" suffix from mn-wifi; Linux
-        # IFNAMSIZ caps interface names at 15 chars, so keep wifi runtime names <=9
-        # (name+"-wlan0"=15). Otherwise the rename silently fails and the station
-        # never associates (interface stays "wlan1", qdisc noqueue).
-        cap = 9 if kind_char == "w" else MININET_NAME_MAX_LEN
-        return f"{kind_char}{digest}"[:cap]
+        seed = f"{topo_seed}:{original_name}:{kind_char}"
+        if kind_char == "w":
+            # No name to keep: a container name is always derived from the seed.
+            return station_runtime_name("", seed)
+        digest = hashlib.sha1(seed.encode()).hexdigest()[:9]
+        return f"{kind_char}{digest}"[:MININET_NAME_MAX_LEN]
 
     def _legacy_docker_runtime_names(self, original_name: str, kind: str = "d") -> list[str]:
         """Generate previous runtime-name variants for cleanup/backward compatibility."""
@@ -330,7 +330,7 @@ class EmulationManager:
         names: list[str] = []
         for attempt in range(0, 4):
             node_hash = hashlib.sha1(f"{base_seed}:{attempt}".encode()).hexdigest()[:5]
-            legacy_cap = 9 if kind_char == "w" else MININET_NAME_MAX_LEN
+            legacy_cap = STATION_NAME_MAX_LEN if kind_char == "w" else MININET_NAME_MAX_LEN
             names.append(f"{kind_char}{topo_ns}{node_hash}"[:legacy_cap])
         return names
 

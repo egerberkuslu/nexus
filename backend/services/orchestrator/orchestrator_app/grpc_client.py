@@ -16,6 +16,8 @@ from fastapi import HTTPException
 import emulation_pb2
 import emulation_pb2_grpc
 
+from orchestrator_app.station_names import STATION_NAME_MAX_LEN, station_runtime_name
+
 logger = logging.getLogger(__name__)
 
 MININET_NAME_MAX_LEN = 10
@@ -83,16 +85,41 @@ def _sanitize_display_name(name: str) -> str:
     return _enforce_mininet_name_limit(cleaned)
 
 
-def runtime_device_name(device_id: Optional[str], display_name: Optional[str]) -> str:
-    """Create stable runtime name for a device based on its display name if available."""
+def runtime_device_name(
+    device_id: Optional[str],
+    display_name: Optional[str],
+    device_type: Optional[str] = None,
+    dockerized: Any = False,
+) -> str:
+    """
+    Create stable runtime name for a device based on its display name if available.
+
+    A station gets a shorter limit, see station_names. A dockerized one does not: the
+    agent derives the name of its container, which is also the station name, from this one.
+    """
     if display_name:
-        return _sanitize_display_name(display_name)
-
-    if device_id:
+        name = _sanitize_display_name(display_name)
+    elif device_id:
         suffix = hashlib.sha1(str(device_id).encode()).hexdigest()[:8]
-        return _enforce_mininet_name_limit(f"device-{suffix}")
+        name = _enforce_mininet_name_limit(f"device-{suffix}")
+    else:
+        name = _enforce_mininet_name_limit("device")
 
-    return _enforce_mininet_name_limit("device")
+    if str(device_type or "").strip().lower() in ("station", "sta"):
+        if str(dockerized).strip().lower() not in ("true", "1", "yes"):
+            return station_runtime_name(name, str(device_id or display_name or name))
+    return name
+
+
+def runtime_node_name(node: Dict[str, Any]) -> str:
+    """Runtime name of a topology node at the start of an emulation."""
+    properties = node.get("properties")
+    return runtime_device_name(
+        node.get("id", node.get("node_id", "")),
+        node.get("name", ""),
+        node.get("type", node.get("device_type", "")),
+        properties.get("dockerized") if isinstance(properties, dict) else False,
+    )
 
 
 def runtime_link_key(node1_id: str, node2_id: str) -> str:
@@ -101,9 +128,19 @@ def runtime_link_key(node1_id: str, node2_id: str) -> str:
     return f"{ordered[0]}__{ordered[1]}"
 
 
-def resolve_runtime_name(node_id: Optional[str], display_name: Optional[str], client: Optional["gRPCClient"] = None) -> str:
+def resolve_runtime_name(
+    node_id: Optional[str],
+    display_name: Optional[str],
+    client: Optional["gRPCClient"] = None,
+    device_type: Optional[str] = None,
+) -> str:
     """Resolve runtime name using cached mapping or deterministic fallback."""
     mapping = getattr(client, "node_id_to_runtime", None)
+    if mapping == {} and not device_type and len(runtime_device_name(node_id, display_name)) > STATION_NAME_MAX_LEN:
+        # A new client knows no names yet, and a long name of a device which may be a
+        # station cannot be derived without its type: ask the agent once.
+        client.list_devices()
+        mapping = client.node_id_to_runtime
     if mapping:
         if node_id:
             runtime = mapping.get(node_id)
@@ -113,7 +150,7 @@ def resolve_runtime_name(node_id: Optional[str], display_name: Optional[str], cl
             runtime = mapping.get(display_name)
             if runtime:
                 return runtime
-    return runtime_device_name(node_id, display_name)
+    return runtime_device_name(node_id, display_name, device_type)
 
 
 def parse_ip_link_interfaces(stdout: str) -> List[str]:
@@ -186,7 +223,7 @@ class gRPCClient:
             for node in nodes:
                 node_id = node.get("id")
                 node_name = node.get("name")
-                runtime_name = runtime_device_name(node_id, node_name)
+                runtime_name = runtime_node_name(node)
                 if node_id:
                     self.node_id_to_name[node_id] = node_name
                     self.node_id_to_runtime[node_id] = runtime_name
@@ -370,7 +407,7 @@ class gRPCClient:
 
         node_id = device.get("id", device.get("node_id", ""))
         display_name = device.get("name", "")
-        runtime_name = runtime_device_name(node_id, display_name)
+        runtime_name = runtime_node_name(device)
 
         pb_device = emulation_pb2.Device(name=runtime_name, type=device_type)
 

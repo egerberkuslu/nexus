@@ -7,7 +7,7 @@ import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/componen
 import { Input } from '@/components/atoms/Input'
 import { Play, Upload, X } from 'lucide-react'
 import toast from 'react-hot-toast'
-import { emulationStartNotice, WARNING_TOAST } from '@/utils/emulationStart'
+import { showStartNotice } from '@/utils/emulationStart'
 
 export type ImportTopologyProject = { id: string; name: string }
 type ImportTopologyTarget = { id: string; name: string }
@@ -38,11 +38,6 @@ const replaceDeep = (value: any, match: string, replacement: string): any => {
     )
   }
   return value
-}
-
-const warnIfIncomplete = (answer: any) => {
-  const notice = emulationStartNotice(answer)
-  if (notice.level === 'warning') toast(notice.message, WARNING_TOAST)
 }
 
 export const ImportTopologyModal: React.FC<ImportTopologyModalProps> = ({
@@ -143,7 +138,7 @@ export const ImportTopologyModal: React.FC<ImportTopologyModalProps> = ({
         const res = await topologiesAPI.importDefinition(projectId, parsed, overwriteTopologyId)
         if (startAfterImport) {
           const started = await emulationAPI.start(overwriteTopologyId, optionsFromFile)
-          warnIfIncomplete(started.data)
+          showStartNotice(toast, started.data)
         }
         return res.data
       }
@@ -154,7 +149,7 @@ export const ImportTopologyModal: React.FC<ImportTopologyModalProps> = ({
           topology: parsed,
           options: optionsFromFile,
         })
-        warnIfIncomplete(res.data?.emulation)
+        showStartNotice(toast, res.data?.emulation)
         return res.data?.topology ?? res.data
       }
 

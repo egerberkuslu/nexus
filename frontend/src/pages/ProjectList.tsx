@@ -9,7 +9,7 @@ import { ModernButton } from '@components/ModernButton'
 import { ModernInput } from '@components/ModernInput'
 import PromoBanner from '@/components/hostinger/PromoBanner'
 import toast from 'react-hot-toast'
-import { emulationStartNotice, WARNING_TOAST } from '@/utils/emulationStart'
+import { showStartNotice } from '@/utils/emulationStart'
 
 export default function ProjectList() {
   const { t } = useTranslation()
@@ -106,9 +106,7 @@ export default function ProjectList() {
     },
     onSuccess: (data) => {
       const topologyId = data?.topology?.id
-      toast.success(data.started ? 'Topology imported & started' : 'Topology imported')
-      const notice = emulationStartNotice(data.emulation)
-      if (notice.level === 'warning') toast(notice.message, WARNING_TOAST)
+      showStartNotice(toast, data.emulation, data.started ? 'Topology imported & started' : 'Topology imported')
       setShowImportModal(false)
       setImportFile(null)
       setImportStartAfter(false)

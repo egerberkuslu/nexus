@@ -27,3 +27,21 @@ export function emulationStartNotice(
   }
   return { level: 'success', message: successText }
 }
+
+type Toaster = {
+  (message: string, options?: { icon?: string; duration?: number }): unknown
+  success: (message: string) => unknown
+  error: (message: string) => unknown
+}
+
+/** Shows one toast for a start answer; without `successText` a clean start stays silent. */
+export function showStartNotice(
+  toast: Toaster,
+  answer: Parameters<typeof emulationStartNotice>[0],
+  successText?: string
+): void {
+  const notice = emulationStartNotice(answer, successText)
+  if (notice.level === 'error') toast.error(notice.message)
+  else if (notice.level === 'warning') toast(notice.message, WARNING_TOAST)
+  else if (successText) toast.success(notice.message)
+}

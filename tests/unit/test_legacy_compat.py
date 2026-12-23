@@ -25,7 +25,7 @@ def compat(monkeypatch):
 
     monkeypatch.setattr(mod, "_req", fake)
     server = ThreadingHTTPServer(("127.0.0.1", 0), mod.H)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
 
     def call(method, path):
         req = urllib.request.Request(
@@ -71,6 +71,73 @@ def test_backend_error_is_passed_on(compat, upstream, code):
     compat.upstream["answers"][("POST", "/api/projects")] = (upstream, None)
     got, body = compat("POST", "/api/projects")
     assert (got, body["success"]) == (code, False)
+
+
+# Writes which the shim maps itself: (call, backend call, field of a good answer).
+MAPPED = [
+    (("POST", "/api/storage/topologies"), ("POST", "/api/topologies"), "topology"),
+    (("PUT", "/api/storage/topologies/x"), ("PUT", "/api/topologies/x"), "topology"),
+    (("DELETE", "/api/storage/topologies/x"), ("DELETE", "/api/topologies/x"), None),
+    (("POST", "/api/snapshots"), ("POST", "/api/snapshots"), "snapshot"),
+    (("POST", "/api/snapshots/create"), ("POST", "/api/snapshots"), "snapshot"),
+]
+
+
+@pytest.mark.parametrize("call, backend, field", MAPPED)
+@pytest.mark.parametrize(
+    "status, answer, code",
+    [
+        (0, None, 502),
+        (404, {"detail": "Topology not found"}, 404),
+        (404, {"detail": "Not Found"}, 501),  # FastAPI: no such route
+        (405, {"detail": "Method Not Allowed"}, 501),
+        (422, {"detail": [{"msg": "field required"}]}, 422),
+        (500, None, 500),
+        (307, None, 502),  # a redirect which was not followed is no success
+    ],
+)
+def test_failed_mapped_write(compat, call, backend, field, status, answer, code):
+    compat.upstream["answers"][backend] = (status, answer)
+    got, body = compat(*call)
+    # The panels read `success` and show `error`.
+    assert (got, body["success"]) == (code, False)
+    assert isinstance(body["error"], str) and body["error"]
+    assert body["detail"] == answer
+
+
+@pytest.mark.parametrize("call, backend, field", MAPPED)
+@pytest.mark.parametrize("status", [200, 201, 204])
+def test_mapped_write_which_worked(compat, call, backend, field, status):
+    compat.upstream["answers"][backend] = (status, {"id": "x"})
+    expected = {"success": True, **({field: {"id": "x"}} if field else {})}
+    assert compat(*call) == (200, expected)
+
+
+def test_missing_object_is_not_a_missing_backend(compat):
+    compat.upstream["answers"][("DELETE", "/api/topologies/x")] = (404, {"detail": "Topology not found"})
+    code, body = compat("DELETE", "/api/topologies/x")
+    assert (code, body["success"]) == (404, False)
+
+
+@pytest.mark.parametrize("status, code", [(0, 502), (404, 501), (422, 422), (200, 200)])
+def test_patch_is_a_write_like_the_others(compat, status, code):
+    compat.upstream["answers"][("PATCH", "/api/topologies/x")] = (status, None)
+    got, body = compat("PATCH", "/api/topologies/x")
+    assert (got, body["success"]) == (code, status == 200)
+
+
+def test_error_names_the_answer_of_a_backend_which_is_up(compat):
+    compat.upstream["answers"][("POST", "/api/projects")] = (307, None)
+    code, body = compat("POST", "/api/projects")
+    assert code == 502
+    assert "307" in body["error"] and "unreachable" not in body["error"]
+
+
+def test_topology_generation_keeps_the_answer_its_panel_reads(compat):
+    # LLMTopologyGenerator shows `error` only when the status is 200.
+    code, body = compat("POST", "/api/llm/generate-topology")
+    assert (code, body["success"]) == (200, False)
+    assert body["error"]
 
 
 def test_restore_does_not_create_a_new_snapshot(compat):

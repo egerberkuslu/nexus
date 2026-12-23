@@ -9,11 +9,15 @@ migrated to the microservice split behind nginx. Those calls now hit a dead
 
 This service revives :5000: it answers every legacy endpoint the frontend calls,
 mapping to the real microservices where an equivalent exists and returning a
-valid, graceful empty payload otherwise for reads. A write (POST, PUT, DELETE) which
-no backend carried out answers success=false with HTTP 501, 502 when the backend is
-down, or the backend's own error code. Known gap: an empty answer to a read can also
-mean that the service behind it is down. Answers always come with CORS headers (the browser
-calls :5000 cross-origin from the :80 page). No frontend rebuild needed.
+valid, graceful empty payload otherwise for reads. A write (POST, PUT, PATCH, DELETE)
+which was not carried out answers success=false with an `error` text and this status:
+the backend's own code when it answered 4xx or 5xx, 501 when it has no such route, 502
+when it did not answer or redirected. The one exception is POST /api/llm/generate-topology,
+which always answers 200 with success=false because its panel reads `error` only then.
+Known gaps: an empty answer to a read, or 404 for a single saved topology, can also mean
+that the service behind it is down; a body which is not JSON is passed on as {} by the
+storage and snapshot writes. Answers always come with CORS headers (the browser calls
+:5000 cross-origin from the :80 page). No frontend rebuild needed.
 
 Runs as a dependency-free stdlib HTTP server (tiny image), on the nexus docker
 network so it can reach the services by name.
@@ -91,8 +95,26 @@ class H(BaseHTTPRequestHandler):
     def do_PUT(self):
         self.route("PUT")
 
+    def do_PATCH(self):
+        self.route("PATCH")
+
     def do_DELETE(self):
         self.route("DELETE")
+
+    def _failed_write(self, method, path, st, d):
+        """Answer a write which the backend did not carry out; `st` is 0 without an answer."""
+        detail = d.get("detail") if isinstance(d, dict) else None
+        # FastAPI says "Not Found" for an unknown route, and names the object otherwise.
+        if st == 405 or (st == 404 and detail in (None, "Not Found")):
+            code, reason = 501, "no backend for it"
+        elif st >= 400:
+            code, reason = st, f"backend answered HTTP {st}"
+        else:
+            code, reason = 502, f"backend answered HTTP {st}" if st else "no answer from the backend"
+        return self._send(
+            code,
+            {"success": False, "error": f"{method} {path} failed: {reason}", "detail": d},
+        )
 
     def route(self, method):
         path = self.path.split("?")[0].rstrip("/") or "/"
@@ -111,13 +133,9 @@ class H(BaseHTTPRequestHandler):
                 except Exception:
                     payload = {}
                 st, d = _req("POST", f"{TOPOLOGY}/api/topologies", payload)
-                ok = st in (200, 201)
-                return self._send(
-                    200 if ok else 502,
-                    {"success": ok, "topology": d}
-                    if ok
-                    else {"success": False, "error": "save failed"},
-                )
+                if not 200 <= st < 300:
+                    return self._failed_write(method, path, st, d)
+                return self._send(200, {"success": True, "topology": d})
         if path.startswith("/api/storage/topologies/"):
             tid = path.rsplit("/", 1)[-1]
             if method == "GET":
@@ -130,15 +148,19 @@ class H(BaseHTTPRequestHandler):
                     else {"success": False, "error": "not found"},
                 )
             if method == "DELETE":
-                st, _ = _req("DELETE", f"{TOPOLOGY}/api/topologies/{tid}")
-                return self._send(200, {"success": st in (200, 204)})
+                st, d = _req("DELETE", f"{TOPOLOGY}/api/topologies/{tid}")
+                if not 200 <= st < 300:
+                    return self._failed_write(method, path, st, d)
+                return self._send(200, {"success": True})
             if method == "PUT":
                 try:
                     payload = json.loads(body or b"{}")
                 except Exception:
                     payload = {}
                 st, d = _req("PUT", f"{TOPOLOGY}/api/topologies/{tid}", payload)
-                return self._send(200, {"success": st == 200, "topology": d})
+                if not 200 <= st < 300:
+                    return self._failed_write(method, path, st, d)
+                return self._send(200, {"success": True, "topology": d})
 
         # ---- storage: configurations (no backing store yet -> graceful empty) ----
         if path == "/api/storage/configurations":
@@ -162,7 +184,9 @@ class H(BaseHTTPRequestHandler):
                 except Exception:
                     payload = {}
                 st, d = _req("POST", f"{SNAPSHOT}/api/snapshots", payload)
-                return self._send(200, {"success": st in (200, 201), "snapshot": d})
+                if not 200 <= st < 300:
+                    return self._failed_write(method, path, st, d)
+                return self._send(200, {"success": True, "snapshot": d})
 
         # ---- network status ----
         # NOTE: components read nested fields (topology_summary.hosts, .stats.hosts,
@@ -256,16 +280,7 @@ class H(BaseHTTPRequestHandler):
         if st and 200 <= st < 300:
             return self._send(st, d if d is not None else {"success": True})
         if not read:
-            if st in (404, 405):
-                code, reason = 501, "no backend for it"
-            elif st >= 400:
-                code, reason = st, f"backend answered HTTP {st}"
-            else:
-                code, reason = 502, "backend unreachable"
-            return self._send(
-                code,
-                {"success": False, "error": f"{method} {path} failed: {reason}", "detail": d},
-            )
+            return self._failed_write(method, path, st, d)
         return self._send(
             200,
             {"success": True, "data": [], "note": "compat: no backend for %s" % path},

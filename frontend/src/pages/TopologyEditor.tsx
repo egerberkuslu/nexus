@@ -26,6 +26,7 @@ import {
 import { Button } from '@/components/atoms/Button'
 import { Badge } from '@/components/atoms/Badge'
 import { cn } from '@/utils/cn'
+import { emulationStartNotice, WARNING_TOAST } from '@/utils/emulationStart'
 
 type SyncStatus = 'synced' | 'syncing' | 'out-of-sync' | 'error'
 
@@ -258,11 +259,13 @@ export default function TopologyEditor() {
   const startMutation = useMutation({
     mutationFn: () => emulationAPI.start(id!),
     onSuccess: (response) => {
-      const ok = response.data?.success !== false
-      const message = response.data?.message
+      const notice = emulationStartNotice(
+        response.data,
+        response.data?.message || 'Emulation started successfully!'
+      )
 
-      if (!ok) {
-        toast.error(message || 'Failed to start emulation.')
+      if (notice.level === 'error') {
+        toast.error(notice.message)
         return
       }
 
@@ -271,7 +274,8 @@ export default function TopologyEditor() {
       }
       queryClient.invalidateQueries({ queryKey: ['active-emulations'] })
       queryClient.invalidateQueries({ queryKey: ['emulation-status'] })
-      toast.success(message || 'Emulation started successfully!')
+      if (notice.level === 'warning') toast(notice.message, WARNING_TOAST)
+      else toast.success(notice.message)
     },
     onError: async (err: any) => {
       // If the client timed out / navigation aborted, the backend might still have started it.
@@ -282,7 +286,9 @@ export default function TopologyEditor() {
           setEmulationId(current.emulation_id)
           queryClient.invalidateQueries({ queryKey: ['active-emulations'] })
           queryClient.invalidateQueries({ queryKey: ['emulation-status'] })
-          toast.success('Emulation started (request was interrupted).')
+          const notice = emulationStartNotice(current.setup, 'Emulation started (request was interrupted).')
+          if (notice.level === 'warning') toast(notice.message, WARNING_TOAST)
+          else toast.success(notice.message)
           return
         }
       } catch {

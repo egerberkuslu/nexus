@@ -9,6 +9,7 @@ import { ModernButton } from '@components/ModernButton'
 import { ModernInput } from '@components/ModernInput'
 import PromoBanner from '@/components/hostinger/PromoBanner'
 import toast from 'react-hot-toast'
+import { emulationStartNotice, WARNING_TOAST } from '@/utils/emulationStart'
 
 export default function ProjectList() {
   const { t } = useTranslation()
@@ -89,14 +90,15 @@ export default function ProjectList() {
       if (importOverwriteEnabled && importTargetTopologyId) {
         const res = await topologiesAPI.importDefinition(importProjectId, parsed, importTargetTopologyId)
         if (importStartAfter) {
-          await emulationAPI.start(importTargetTopologyId, parsed?.options || {})
+          const started = await emulationAPI.start(importTargetTopologyId, parsed?.options || {})
+          return { topology: res.data, started: true, emulation: started.data }
         }
-        return { topology: res.data, started: importStartAfter }
+        return { topology: res.data, started: false }
       }
 
       if (importStartAfter) {
         const res = await topologiesAPI.importAndStart({ project_id: importProjectId, topology: parsed, options: {} })
-        return { topology: res.data?.topology ?? res.data, started: true }
+        return { topology: res.data?.topology ?? res.data, started: true, emulation: res.data?.emulation }
       }
 
       const res = await topologiesAPI.importDefinition(importProjectId, parsed)
@@ -105,6 +107,8 @@ export default function ProjectList() {
     onSuccess: (data) => {
       const topologyId = data?.topology?.id
       toast.success(data.started ? 'Topology imported & started' : 'Topology imported')
+      const notice = emulationStartNotice(data.emulation)
+      if (notice.level === 'warning') toast(notice.message, WARNING_TOAST)
       setShowImportModal(false)
       setImportFile(null)
       setImportStartAfter(false)

@@ -57,6 +57,7 @@ export default function TopologyPicker({ title, description, toPathPrefix }: Pro
       status: byTopologyId.get(t.id)?.status as string | undefined,
       node_count: byTopologyId.get(t.id)?.node_count ?? t.nodes?.length ?? 0,
       link_count: byTopologyId.get(t.id)?.link_count ?? t.links?.length ?? 0,
+      warnings: (byTopologyId.get(t.id)?.setup?.warnings ?? []) as string[],
     }))
   }, [topologiesQuery.data, activeEmulationsQuery.data])
 
@@ -123,6 +124,11 @@ export default function TopologyPicker({ title, description, toPathPrefix }: Pro
                             <div className="mt-1 text-xs text-gray-500 dark:text-gray-400">
                               {t.node_count} nodes • {t.link_count} links
                             </div>
+                            {t.warnings.length > 0 && (
+                              <div className="mt-1 text-xs text-amber-700 dark:text-amber-400">
+                                Running network differs: {t.warnings.join('; ')}
+                              </div>
+                            )}
                             <div className="mt-2 text-xs text-gray-500 dark:text-gray-400 font-mono truncate">
                               {t.id}
                             </div>

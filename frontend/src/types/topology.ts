@@ -112,6 +112,7 @@ export interface EmulationControlResponse {
   success: boolean
   message: string
   emulation_id?: string
+  warnings?: string[]
 }
 
 export interface DeviceMetrics {

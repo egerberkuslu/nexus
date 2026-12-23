@@ -89,6 +89,7 @@ from algorithm_runner import (
 )
 
 from orchestrator_app.grpc_client import (
+    is_true,
     gRPCClient,
     gRPCClientManager,
     parse_ip_link_interfaces as _parse_ip_link_interfaces,
@@ -11158,6 +11159,9 @@ async def add_runtime_device(payload: EmulationRuntimeAddDeviceRequest):
     Add a device to a running emulation (runtime-only).
 
     This is the stable HTTP southbound API used by Device Manager / MANO.
+
+    A running emulation gets a real container only for the types docker and container. The
+    property dockerized and the types ap and p4switch give a plain device: read `warnings`.
     """
     topology_id = (payload.topology_id or "").strip()
     if not topology_id:
@@ -11199,7 +11203,7 @@ async def add_runtime_device(payload: EmulationRuntimeAddDeviceRequest):
         "runtime_name": runtime_name,
         "device_type": device_type,
         "properties": properties,
-        "docker_fallback": bool(warnings),
+        "docker_fallback": any(w.endswith(NOT_A_CONTAINER) for w in warnings),
         "warnings": warnings,
     }
 
@@ -11788,6 +11792,10 @@ async def get_node_name_from_id(topology_id: str, node_id: str) -> str:
         return node_id
 
 
+# End of the warning for a device which was requested as a container and is not one.
+NOT_A_CONTAINER = "instead of a Docker container"
+
+
 async def add_device_to_emulation(
     topology_id: str,
     device_data: Dict,
@@ -11800,16 +11808,18 @@ async def add_device_to_emulation(
     Args:
         topology_id: Topology ID
         device_data: Device data from database
-        warnings: Receives a line when a Docker device runs as a plain host instead
+        warnings: Receives a line for each way in which the device is not the requested one
     """
     try:
         client = client or require_grpc_client(topology_id=topology_id)
         grpc_rpc_timeout_s = _grpc_runtime_timeout_seconds()
-        docker_fallback = False
+        notes: List[str] = []
         device_name = device_data.get('name')
         device_type = device_data.get('type', device_data.get('device_type', ''))
         device_properties = device_data.get('properties', {})
         device_id = device_data.get('id') or device_properties.get('node_id') or device_data.get('node_id')
+        docker_fallback = is_true(device_properties.get('dockerized')) and device_type.lower() not in ('docker', 'container')
+        built_as = device_type.lower()
 
         logger.info(f"Adding device {device_name} (type: {device_type}) to emulation for topology {topology_id}")
 
@@ -11827,6 +11837,8 @@ async def add_device_to_emulation(
             if device_name:
                 param_container['display_name'] = device_name
                 param_container['original_name'] = device_name
+            if docker_fallback:
+                param_container['docker_fallback'] = 'true'
 
         def normalize_dpid(raw_value: Any, fallback: str) -> str:
             import hashlib
@@ -12014,14 +12026,16 @@ async def add_device_to_emulation(
                 for key, value in device_properties.items():
                     if key not in ['ip', 'ip6', 'mac', 'default_route']:
                         fallback.params[key] = str(value)
-                fallback.params['docker_fallback'] = 'true'
                 docker_fallback = True
+                built_as = 'host'
                 attach_common_params(fallback.params)
                 response = client.stub.AddHost(fallback, timeout=grpc_rpc_timeout_s)
 
         else:
             # Generic host for unknown types
             logger.warning(f"Unknown device type {device_type}, adding as generic host")
+            built_as = 'host'
+            notes.append(f"{device_name} runs as a plain host, a running emulation cannot add a device of type {device_type}")
             request = emulation_pb2.AddHostRequest(
                 name=runtime_name,
                 ip=device_properties.get('ip', ''),
@@ -12042,8 +12056,12 @@ async def add_device_to_emulation(
                     client.node_id_to_runtime[device_name] = runtime_name
                 client.node_id_to_runtime[runtime_name] = runtime_name
             if docker_fallback:
-                if warnings is not None:
-                    warnings.append(f"{device_name} runs as a plain host instead of a Docker container")
+                notes.append(f"{device_name} runs as a plain {built_as} {NOT_A_CONTAINER}")
+            for note in notes:
+                logger.warning(note)
+            if warnings is not None:
+                warnings.extend(notes)
+            if docker_fallback:
                 emulation_id = (active_emulations.get(topology_id) or {}).get('emulation_id')
                 if emulation_id:
                     setup = await fetch_setup_report(topology_id, emulation_id, client)

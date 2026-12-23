@@ -89,6 +89,11 @@ def _sanitize_display_name(name: str) -> str:
     return _enforce_mininet_name_limit(cleaned)
 
 
+def is_true(value: Any) -> bool:
+    """Read a boolean device property, which can also arrive as text."""
+    return str(value).strip().lower() in ("true", "1", "yes")
+
+
 def runtime_device_name(
     device_id: Optional[str],
     display_name: Optional[str],
@@ -110,7 +115,7 @@ def runtime_device_name(
         name = _enforce_mininet_name_limit("device")
 
     if str(device_type or "").strip().lower() in ("station", "sta"):
-        if str(dockerized).strip().lower() not in ("true", "1", "yes"):
+        if not is_true(dockerized):
             return station_runtime_name(name, str(device_id or display_name or name))
     return name
 

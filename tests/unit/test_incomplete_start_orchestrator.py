@@ -201,3 +201,70 @@ def test_docker_fallback_is_in_the_answer_and_the_record(app, docker_works):
     assert bool(answer["warnings"]) is (not docker_works)
     setup = app.active_emulations.get("t1")["setup"]
     assert setup["docker_fallback_devices"] == ([] if docker_works else ["d1"])
+
+
+class LiveStub:
+    """Agent which builds whatever it is asked for and keeps the requests."""
+
+    def __init__(self):
+        self.requests = []
+
+    def _add(self, request, timeout=None):
+        self.requests.append(request)
+        return SimpleNamespace(success=True, message="")
+
+    AddHost = AddSwitch = AddRouter = AddAccessPoint = AddStation = _add
+    AddDockerContainer = _add
+
+
+def live_add(app, kind, **properties):
+    client = Client(metadata())
+    start(app, client)
+    client.stub = LiveStub()
+    body = app.EmulationRuntimeAddDeviceRequest(
+        topology_id="t1", name="d1", device_type=kind, properties=properties
+    )
+    answer = asyncio.run(app.add_runtime_device(body))
+    assert answer["success"] is True, "the live add must stay tolerant"
+    return answer, client.stub.requests[0]
+
+
+@pytest.mark.parametrize("flag", [True, "true", "1", " Yes "])
+@pytest.mark.parametrize("kind", ["host", "switch", "router", "accesspoint", "station"])
+def test_live_device_asked_for_as_container_is_not_one(app, kind, flag):
+    answer, request = live_add(app, kind, dockerized=flag)
+    assert answer["docker_fallback"] is True
+    assert answer["warnings"] == [f"d1 runs as a plain {kind} instead of a Docker container"]
+    assert request.params["docker_fallback"] == "true", "the agent reports it as well"
+
+
+@pytest.mark.parametrize("kind", ["ap", "p4switch", "sta", "controller"])
+def test_live_type_which_becomes_a_plain_host(app, kind):
+    answer, request = live_add(app, kind)
+    assert answer["warnings"] == [
+        f"d1 runs as a plain host, a running emulation cannot add a device of type {kind}"
+    ]
+    assert answer["docker_fallback"] is False
+    assert "docker_fallback" not in request.params
+
+
+def test_live_container_of_an_unsupported_type_gives_both_warnings(app):
+    answer, _ = live_add(app, "ap", dockerized=True)
+    assert len(answer["warnings"]) == 2
+    assert answer["docker_fallback"] is True
+
+
+@pytest.mark.parametrize(
+    "kind, properties",
+    [
+        ("host", {}),
+        ("host", {"dockerized": False}),
+        ("station", {"dockerized": "false"}),
+        ("docker", {"dockerized": True}),
+        ("container", {}),
+    ],
+)
+def test_live_device_as_requested_has_no_warning(app, kind, properties):
+    answer, request = live_add(app, kind, **properties)
+    assert (answer["warnings"], answer["docker_fallback"]) == ([], False)
+    assert "docker_fallback" not in request.params

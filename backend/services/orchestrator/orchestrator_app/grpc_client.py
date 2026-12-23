@@ -22,6 +22,10 @@ logger = logging.getLogger(__name__)
 
 MININET_NAME_MAX_LEN = 10
 
+# How long the device list of the agent answers for a name which was not in it. Not
+# forever: the agent may have been asked while it was still building the network.
+NAMES_TRUST_SECONDS = 30.0
+
 
 def wait_for_grpc_ready(channel: grpc.Channel, timeout: int = 30) -> bool:
     """Wait for gRPC channel to be ready, with exponential backoff."""
@@ -134,23 +138,23 @@ def resolve_runtime_name(
     client: Optional["gRPCClient"] = None,
     device_type: Optional[str] = None,
 ) -> str:
-    """Resolve runtime name using cached mapping or deterministic fallback."""
+    """Resolve runtime name using cached mapping or deterministic fallback.
+
+    This can ask the agent and block: on the event loop call it with asyncio.to_thread.
+    """
+    derived = runtime_device_name(node_id, display_name, device_type)
     mapping = getattr(client, "node_id_to_runtime", None)
-    if mapping == {} and not device_type and len(runtime_device_name(node_id, display_name)) > STATION_NAME_MAX_LEN:
-        # A new client knows no names yet, and a long name of a device which may be a
-        # station cannot be derived without its type: ask the agent once.
-        client.list_devices()
-        mapping = client.node_id_to_runtime
-    if mapping:
-        if node_id:
-            runtime = mapping.get(node_id)
-            if runtime:
-                return runtime
-        if display_name:
-            runtime = mapping.get(display_name)
-            if runtime:
-                return runtime
-    return runtime_device_name(node_id, display_name, device_type)
+    if mapping is None:
+        return derived
+    runtime = mapping.get(node_id) or mapping.get(display_name)
+    if not runtime and not device_type and len(derived) > STATION_NAME_MAX_LEN:
+        # A long name of a device which may be a station cannot be derived without its
+        # type, and the map of a new client is empty or partly filled: ask the agent.
+        if time.monotonic() - client.names_read_at > NAMES_TRUST_SECONDS:
+            client.list_devices()
+            mapping = client.node_id_to_runtime
+            runtime = mapping.get(node_id) or mapping.get(display_name)
+    return runtime or derived
 
 
 def parse_ip_link_interfaces(stdout: str) -> List[str]:
@@ -185,6 +189,8 @@ class gRPCClient:
         self.channel = None
         self.stub = None
         self.node_id_to_runtime: dict[str, str] = {}
+        # When the map last held every device of the emulation (time.monotonic).
+        self.names_read_at = float("-inf")
 
     def close(self) -> None:
         if self.channel:
@@ -267,6 +273,8 @@ class gRPCClient:
             timeout_seconds = max(15, min(600, timeout_seconds))
 
             response = self.stub.StartEmulation(request, timeout=timeout_seconds)
+            if response.success:
+                self.names_read_at = time.monotonic()
 
             return {"success": response.success, "message": response.message, "emulation_id": response.emulation_id}
 
@@ -370,6 +378,8 @@ class gRPCClient:
                 }
                 devices.append(device_dict)
 
+            if not device_type:
+                self.names_read_at = time.monotonic()
             return {"success": True, "devices": devices}
 
         except grpc.RpcError as exc:

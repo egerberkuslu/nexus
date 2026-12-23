@@ -113,7 +113,7 @@ class PcapService:
                 topology_id=topology_id,
                 emulation_id=request.emulation_id,
             )
-            runtime = self.resolve_runtime_name(None, device, grpc_client)
+            runtime = await asyncio.to_thread(self.resolve_runtime_name, None, device, grpc_client)
             result = await asyncio.to_thread(grpc_client.execute_command, runtime, start_cmd)
             if not result.get("success"):
                 raise HTTPException(

@@ -11243,8 +11243,8 @@ async def add_runtime_link(payload: EmulationRuntimeAddLinkRequest):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="node1 and node2 are required")
 
     grpc_client_instance = await asyncio.to_thread(require_grpc_client, topology_id=topology_id)
-    runtime_node1 = resolve_runtime_name(None, node1, client=grpc_client_instance)
-    runtime_node2 = resolve_runtime_name(None, node2, client=grpc_client_instance)
+    runtime_node1 = await asyncio.to_thread(resolve_runtime_name, None, node1, client=grpc_client_instance)
+    runtime_node2 = await asyncio.to_thread(resolve_runtime_name, None, node2, client=grpc_client_instance)
 
     params = emulation_pb2.LinkParams(
         bandwidth=int(payload.bandwidth or 0),
@@ -11289,7 +11289,7 @@ async def execute_command(request: CommandExecuteRequest):
         topology_id=request.topology_id,
         emulation_id=request.emulation_id,
     )
-    runtime = resolve_runtime_name(None, request.device, grpc)
+    runtime = await asyncio.to_thread(resolve_runtime_name, None, request.device, grpc)
     result = await asyncio.to_thread(grpc.execute_command, runtime, request.command)
     return CommandExecuteResponse(**result)
 
@@ -11365,7 +11365,7 @@ async def apply_network_config(payload: NetworkConfigApplyRequestBody):
         if not device_name:
             continue
 
-        runtime = resolve_runtime_name(None, device_name, grpc_client)
+        runtime = await asyncio.to_thread(resolve_runtime_name, None, device_name, grpc_client)
         device_result: Dict[str, Any] = {
             "device": device_name,
             "runtime": runtime,
@@ -11814,7 +11814,7 @@ async def add_device_to_emulation(
         logger.info(f"Adding device {device_name} (type: {device_type}) to emulation for topology {topology_id}")
 
         node_id_value = str(device_id) if device_id else ''
-        runtime_name = resolve_runtime_name(node_id_value, device_name, client=client, device_type=device_type)
+        runtime_name = await asyncio.to_thread(resolve_runtime_name, node_id_value, device_name, client=client, device_type=device_type)
         if client:
             existing_names = set(client.node_id_to_runtime.values())
             if runtime_name in existing_names:
@@ -12074,7 +12074,7 @@ async def remove_device_from_emulation(
     try:
         client = client or require_grpc_client(topology_id=topology_id)
         grpc_rpc_timeout_s = _grpc_runtime_timeout_seconds()
-        runtime_name = resolve_runtime_name(device_id, device_name, client=client)
+        runtime_name = await asyncio.to_thread(resolve_runtime_name, device_id, device_name, client=client)
 
         logger.info(f"Removing device {runtime_name} (display: {device_name}) from emulation for topology {topology_id}")
 
@@ -12122,8 +12122,8 @@ async def add_link_to_emulation(topology_id: str, link_data: Dict, client: Optio
         # Resolve node names from IDs
         node1_name = await get_node_name_from_id(topology_id, source_node_id)
         node2_name = await get_node_name_from_id(topology_id, target_node_id)
-        runtime_node1 = resolve_runtime_name(source_node_id, node1_name, client=client)
-        runtime_node2 = resolve_runtime_name(target_node_id, node2_name, client=client)
+        runtime_node1 = await asyncio.to_thread(resolve_runtime_name, source_node_id, node1_name, client=client)
+        runtime_node2 = await asyncio.to_thread(resolve_runtime_name, target_node_id, node2_name, client=client)
 
         logger.info(f"Adding link {runtime_node1}-{runtime_node2} to emulation for topology {topology_id}")
 
@@ -12182,8 +12182,8 @@ async def remove_link_from_emulation(topology_id: str, link_data: Dict, client: 
         node1_name = await get_node_name_from_id(topology_id, source_node_id)
         node2_name = await get_node_name_from_id(topology_id, target_node_id)
 
-        runtime_node1 = resolve_runtime_name(source_node_id, node1_name, client=client)
-        runtime_node2 = resolve_runtime_name(target_node_id, node2_name, client=client)
+        runtime_node1 = await asyncio.to_thread(resolve_runtime_name, source_node_id, node1_name, client=client)
+        runtime_node2 = await asyncio.to_thread(resolve_runtime_name, target_node_id, node2_name, client=client)
 
         logger.info(f"Removing link {runtime_node1}-{runtime_node2} from emulation for topology {topology_id}")
 
@@ -12227,12 +12227,6 @@ async def sync_device_to_emulation(topology_id: str, device_data: Dict, client: 
 
         logger.info(f"Syncing device {device_name} (ID: {device_id}) to emulation for topology {topology_id}")
 
-        runtime_name = resolve_runtime_name(device_id, device_name, client=client)
-        client.node_id_to_runtime[device_id] = runtime_name
-        if device_name:
-            client.node_id_to_runtime[device_name] = runtime_name
-        client.node_id_to_runtime[runtime_name] = runtime_name
-
         # Prepare update request
         updates = {
             'display_name': device_name  # Pass the potentially updated display name
@@ -12255,6 +12249,12 @@ async def sync_device_to_emulation(topology_id: str, device_data: Dict, client: 
         response = client.stub.UpdateDevice(request, timeout=grpc_rpc_timeout_s)
 
         if response.success:
+            # The agent answers with the name it uses; a derived one could be wrong.
+            runtime_name = response.device.name
+            if runtime_name:
+                for key in (device_id, device_name, runtime_name):
+                    if key:
+                        client.node_id_to_runtime[key] = runtime_name
             logger.info(f"Successfully updated device {device_name} (ID: {device_id}) in emulation")
             return True
         else:
@@ -12285,8 +12285,8 @@ async def sync_link_to_emulation(topology_id: str, link_data: Dict, client: Opti
         node1_name = await get_node_name_from_id(topology_id, source_node_id)
         node2_name = await get_node_name_from_id(topology_id, target_node_id)
 
-        runtime_node1 = resolve_runtime_name(source_node_id, node1_name, client=client)
-        runtime_node2 = resolve_runtime_name(target_node_id, node2_name, client=client)
+        runtime_node1 = await asyncio.to_thread(resolve_runtime_name, source_node_id, node1_name, client=client)
+        runtime_node2 = await asyncio.to_thread(resolve_runtime_name, target_node_id, node2_name, client=client)
 
         logger.info(f"Syncing link {runtime_node1}-{runtime_node2} to emulation for topology {topology_id}")
 

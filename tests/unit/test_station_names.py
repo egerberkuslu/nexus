@@ -6,6 +6,7 @@ three places which name a station go through station_runtime_name.
 
 import asyncio
 import hashlib
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -145,9 +146,11 @@ def test_name_is_found_again_after_an_orchestrator_restart(grpc_client):
     class Client:
         node_id_to_runtime: dict = {}
         asked = 0
+        names_read_at = float("-inf")
 
         def list_devices(self):
             self.asked += 1
+            self.names_read_at = time.monotonic()
             self.node_id_to_runtime = {"station-10": "w12345678"}
 
     client = Client()

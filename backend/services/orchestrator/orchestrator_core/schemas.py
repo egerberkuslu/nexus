@@ -58,6 +58,7 @@ class ApplyChangesResponse(BaseModel):
     message: str
     applied: Dict[str, int] = Field(default_factory=dict)
     rollback_performed: bool = False
+    warnings: List[str] = Field(default_factory=list)
 
 
 class NetworkConfigApplyRequestBody(BaseModel):

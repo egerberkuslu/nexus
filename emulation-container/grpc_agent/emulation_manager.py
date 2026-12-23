@@ -207,6 +207,7 @@ class EmulationManager:
         self.devices = {}
         self.links = {}
         self.pending_links = []
+        self._reset_setup_report()
         self.tc_capable_cache = {}
         env_passthrough = os.getenv("DOCKER_ENV_PASSTHROUGH", "TOKEN")
         if env_passthrough:
@@ -618,6 +619,8 @@ class EmulationManager:
             self.topology_id = topology_id
             self.emulation_id = f"emu-{topology_id}-{int(time.time())}"
 
+            self._reset_setup_report()
+
             # IMPORTANT: never delete all `mn.*` containers globally; that breaks other
             # concurrently-running topologies. Only remove containers derived from
             # this topology's dockerized node runtime names.
@@ -650,6 +653,10 @@ class EmulationManager:
             # channel, no wmediumd process).
             self.is_wmediumd_enabled = False
             net_kwargs = {}
+            if self.is_wifi_enabled:
+                self.setup_report['wireless_channel_requested'] = (
+                    'wmediumd' if _env_flag("CADUCEUS_WMEDIUMD", False) else 'ideal'
+                )
             if self.is_wifi_enabled and _env_flag("CADUCEUS_WMEDIUMD", False):
                 try:
                     from mn_wifi.link import wmediumd  # type: ignore
@@ -719,6 +726,12 @@ class EmulationManager:
                     )
                     self.is_wifi_enabled = False
                     self.is_wmediumd_enabled = False
+                    self.setup_report['wireless_channel'] = 'wired'
+
+            if self.is_wifi_enabled:
+                self.setup_report['wireless_channel'] = (
+                    'wmediumd' if self.is_wmediumd_enabled else 'ideal'
+                )
 
             self.net_wifi = self.net if self.is_wifi_enabled else None
 
@@ -764,6 +777,7 @@ class EmulationManager:
                     logger.info("WiFi propagation model configured (logDistance, exp=%s)", prop_exp)
                 except Exception as e:
                     logger.warning(f"Could not set propagation model: {e}")
+                    self.setup_report['wireless_channel'] = 'unknown'
 
             # Create queued links now that devices (and WiFi) are initialized
             self._apply_pending_links()
@@ -822,16 +836,24 @@ class EmulationManager:
 
             # Apply device-level configuration now that the network is up
             self._apply_post_start_configuration()
+            self._check_station_association()
+            self.setup_report['checked'] = True
 
             self.start_time = time.time()
             self.status = 'running'
             self._persist_state()
 
-            logger.info(f"Emulation {self.emulation_id} started successfully")
+            _, setup_warnings = self._summarize_setup()
+            if setup_warnings:
+                message = 'Emulation started with warnings: ' + '; '.join(setup_warnings)
+                logger.warning("%s (%s)", message, self.emulation_id)
+            else:
+                message = 'Emulation started successfully'
+                logger.info(f"Emulation {self.emulation_id} started successfully")
 
             return {
                 'success': True,
-                'message': 'Emulation started successfully',
+                'message': message,
                 'emulation_id': self.emulation_id
             }
 
@@ -871,6 +893,115 @@ class EmulationManager:
                 'emulation_id': ''
             }
 
+    def _reset_setup_report(self) -> None:
+        """Forget what the previous start could not build."""
+        self.requested_names = {}
+        self.setup_report = {
+            'checked': False,
+            'has_access_points': False,
+            'missing_devices': [],
+            'missing_links': [],
+            'unassociated_stations': [],
+            'unverified_stations': [],
+            # none | ideal | wmediumd | wired (no WiFi support) | unknown (setup failed)
+            'wireless_channel': 'none',
+            'wireless_channel_requested': 'none',
+        }
+
+    def _display_name(self, name: str) -> str:
+        """Name the user gave to a device; falls back to the runtime name."""
+        info = self._get_device_info(name) or {}
+        return str(
+            (info.get('properties') or {}).get('display_name')
+            or self.requested_names.get(name, name)
+        )
+
+    def _docker_fallback_devices(self) -> list[str]:
+        """Devices requested as Docker containers which run as plain hosts."""
+        return [
+            self._display_name(name)
+            for name, info in list(self.devices.items())
+            if str((info.get('properties') or {}).get('docker_fallback', '')).lower() == 'true'
+        ]
+
+    def _summarize_setup(self) -> tuple[str, list[str]]:
+        """Compare the running network with the requested one: (status, warnings)."""
+        report = self.setup_report
+        if not report['checked']:
+            return 'unknown', ['setup was not checked']
+
+        warnings = []
+        if report['missing_devices']:
+            warnings.append('devices not created: ' + ', '.join(report['missing_devices']))
+        if report['missing_links']:
+            warnings.append('links not created: ' + ', '.join(report['missing_links']))
+        if report['unassociated_stations']:
+            warnings.append(
+                'stations not associated when the start finished: '
+                + ', '.join(report['unassociated_stations'])
+            )
+        channel = report['wireless_channel']
+        if channel != report['wireless_channel_requested']:
+            warnings.append({
+                'ideal': 'wmediumd is unavailable, the wireless channel is ideal',
+                'wired': 'no WiFi support, access points and stations run as wired switches and hosts',
+            }.get(channel, 'WiFi configuration failed, the wireless channel is unknown'))
+        fallback = self._docker_fallback_devices()
+        if fallback:
+            warnings.append('running as plain hosts instead of Docker containers: ' + ', '.join(fallback))
+
+        status = 'incomplete' if warnings else 'complete'
+        if report['unverified_stations']:
+            warnings.append(
+                'station association could not be verified: '
+                + ', '.join(report['unverified_stations'])
+            )
+            if status == 'complete':
+                status = 'unknown'
+        return status, warnings
+
+    @staticmethod
+    def _station_association(sta):
+        """True/False from the real link state of a station, None if it cannot be read."""
+        # SkyFabric: mn-wifi sets intf.associatedTo optimistically BEFORE the
+        # `iw connect` actually succeeds, so it yields false positives ("All
+        # associated" when the station never connected). Check the real link
+        # state via `iw dev <if> link` instead.
+        try:
+            intfs = getattr(sta, "wintfs", None) or []
+            if not intfs:
+                return None
+            ifname = getattr(intfs[0], "name", None)
+            if not ifname:
+                return True if getattr(intfs[0], "associatedTo", None) else None
+            out = sta.cmd("iw dev %s link 2>&1" % ifname) or ""
+        except Exception:
+            return None
+        if "Connected to" in out:
+            return True
+        # "No such device": mn-wifi could not give the radio its name.
+        if "Not connected" in out or "No such device" in out:
+            return False
+        return None
+
+    def _check_station_association(self) -> None:
+        """Record the stations which have no link once the network is up."""
+        stations = list(getattr(self.net, "stations", []) or [])
+        if not self.is_wifi_enabled or not stations or not self.setup_report['has_access_points']:
+            return
+        states = {sta: self._station_association(sta) for sta in stations}
+        if False in states.values():
+            # The ideal channel path has not waited for the association so far.
+            time.sleep(1.0)
+            for sta, state in states.items():
+                if state is False:
+                    states[sta] = self._station_association(sta)
+        for sta, state in states.items():
+            if state is None:
+                self.setup_report['unverified_stations'].append(self._display_name(sta.name))
+            elif state is False:
+                self.setup_report['unassociated_stations'].append(self._display_name(sta.name))
+
     def _wait_for_wifi_convergence(self) -> None:
         """
         Let the emulated wireless medium settle before traffic is generated.
@@ -884,23 +1015,6 @@ class EmulationManager:
         if not stations:
             return
 
-        def _associated_to(sta):
-            # SkyFabric: mn-wifi sets intf.associatedTo optimistically BEFORE the
-            # `iw connect` actually succeeds, so it yields false positives ("All
-            # associated" when the station never connected). Check the real link
-            # state via `iw dev <if> link` instead.
-            try:
-                intfs = getattr(sta, "wintfs", None) or []
-                if not intfs:
-                    return None
-                ifname = getattr(intfs[0], "name", None)
-                if ifname:
-                    out = sta.cmd("iw dev %s link 2>/dev/null" % ifname)
-                    return True if "Connected to" in (out or "") else None
-                return getattr(intfs[0], "associatedTo", None)
-            except Exception:
-                return None
-
         aps = list(getattr(self.net, "aps", []) or [])
         settle = _env_number("CADUCEUS_WIFI_SETTLE_SECONDS", 2.0, float)
 
@@ -911,12 +1025,12 @@ class EmulationManager:
             )
             deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
-                if all(_associated_to(sta) for sta in stations):
+                if all(self._station_association(sta) for sta in stations):
                     break
                 time.sleep(0.3)
 
             pending = [
-                getattr(sta, "name", "?") for sta in stations if not _associated_to(sta)
+                getattr(sta, "name", "?") for sta in stations if not self._station_association(sta)
             ]
             if pending:
                 logger.warning(
@@ -1162,6 +1276,8 @@ class EmulationManager:
         if self.start_time and self.status == 'running':
             uptime = int(time.time() - self.start_time)
 
+        setup_status, setup_warnings = self._summarize_setup()
+        report = self.setup_report
         return {
             'status': self.status,
             'uptime_seconds': uptime,
@@ -1170,7 +1286,19 @@ class EmulationManager:
             'metadata': {
                 'topology_id': self.topology_id or '',
                 'emulation_id': self.emulation_id or '',
-                'wifi_enabled': str(self.is_wifi_enabled)
+                'wifi_enabled': str(self.is_wifi_enabled),
+                # Requested network versus running network. Everything but
+                # docker_fallback_devices is the state when the start finished.
+                # The proto map carries strings only, so the lists are JSON.
+                'setup_status': setup_status,
+                'setup_warnings': json.dumps(setup_warnings),
+                'missing_devices': json.dumps(report['missing_devices']),
+                'missing_links': json.dumps(report['missing_links']),
+                'unassociated_stations': json.dumps(report['unassociated_stations']),
+                'unverified_stations': json.dumps(report['unverified_stations']),
+                'docker_fallback_devices': json.dumps(self._docker_fallback_devices()),
+                'wireless_channel': report['wireless_channel'],
+                'wireless_channel_requested': report['wireless_channel_requested']
             }
         }
 
@@ -1190,6 +1318,14 @@ class EmulationManager:
         # Create a mapping from node IDs to device names
         # This handles cases where frontend uses node IDs but we need device names
         self.node_id_to_name = {}
+        built_names = set()
+        self.requested_names = {
+            device.name: str(device.properties.get('display_name') or device.name)
+            for device in topology.devices
+        }
+        self.setup_report['has_access_points'] = any(
+            device.type.lower() in ('ap', 'accesspoint') for device in topology.devices
+        )
         
         # Add devices first and build the mapping
         for device in topology.devices:
@@ -1206,7 +1342,10 @@ class EmulationManager:
                 self.register_node_mapping(device.name, device.name)
 
             logger.info(f"Processing device: name={device.name}, type={device.type}, properties={dict(device.properties)}")
-            self._add_device(device)
+            # Two devices with one runtime name end up as a single reachable node.
+            if self._add_device(device) is False or device.name in built_names:
+                self.setup_report['missing_devices'].append(self._display_name(device.name))
+            built_names.add(device.name)
 
         logger.info(f"Node ID to Name mapping created: {json.dumps(self.node_id_to_name, indent=2)}")
 
@@ -1321,7 +1460,7 @@ class EmulationManager:
             logger.info("Auto-added STA<->AP link: %s <-> %s", sta_name, ap_name)
 
     def _add_device(self, device):
-        """Add a device to the network based on its type"""
+        """Add a device to the network based on its type; False when it failed"""
         try:
             device_type = device.type.lower()
             name = device.name
@@ -1797,6 +1936,8 @@ class EmulationManager:
 
             else:
                 logger.warning(f"Unsupported device type '{device_type}' for device '{name}', adding as host")
+                if device_type in ('docker', 'container'):
+                    properties['docker_fallback'] = 'true'
                 host = self.net.addHost(name)
                 self.devices[name] = {'type': 'host', 'node': host, 'properties': properties}
 
@@ -1804,6 +1945,7 @@ class EmulationManager:
             import traceback
             logger.error(f"Failed to add device {device.name}: {e}")
             logger.error(f"Traceback: {traceback.format_exc()}")
+            return False
 
     def _split_property_list(self, value):
         """Normalize property values that may be stored as JSON strings."""
@@ -2116,7 +2258,7 @@ class EmulationManager:
                 f"Failed to add link {link.node1} <-> {link.node2}: {e} (allowing emulation to continue)",
                 exc_info=True
             )
-            return True  # Return True to allow emulation to proceed despite link failures
+            return False  # The caller records the link and lets the emulation proceed
 
     def _apply_pending_links(self):
         """Instantiate any deferred links after device configuration is complete."""
@@ -2152,6 +2294,10 @@ class EmulationManager:
                     "Failed to create link between %s and %s (continuing)",
                     getattr(link, "node1", "?"),
                     getattr(link, "node2", "?"),
+                )
+                ends = [self.node_id_to_name.get(end, end) for end in (link.node1, link.node2)]
+                self.setup_report['missing_links'].append(
+                    ' <-> '.join(self._display_name(end) for end in ends)
                 )
 
         self.pending_links.clear()

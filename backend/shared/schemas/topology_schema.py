@@ -353,6 +353,8 @@ class EmulationControlResponse(BaseModel):
     success: bool
     message: str
     emulation_id: Optional[str] = None
+    # What differs from the requested topology although the call succeeded.
+    warnings: List[str] = Field(default_factory=list)
 
 
 class EmulationStatusResponse(BaseModel):

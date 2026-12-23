@@ -102,6 +102,7 @@ from orchestrator_app.grpc_client import (
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+from orchestrator_app.setup_report import parse_setup_report, start_message
 from orchestrator_app.stop_tasks import StopTaskManager
 
 # Event handler instance used by RabbitMQ consumer callbacks (initialized on startup).
@@ -7003,9 +7004,15 @@ def record_active_emulation(
     options: Optional[Dict[str, Any]] = None,
     status_value: str = "running",
     container_id: Optional[str] = None,
-    container_name: Optional[str] = None
+    container_name: Optional[str] = None,
+    setup: Optional[Dict[str, Any]] = None
 ) -> Dict[str, Any]:
-    """Persist active emulation metadata in Redis."""
+    """
+    Persist active emulation metadata in Redis.
+
+    node_count and link_count describe the requested topology; `setup` says what the
+    agent really built.
+    """
     record = {
         'topology_id': topology_id,
         'topology_name': topology_data.get('name'),
@@ -7023,9 +7030,28 @@ def record_active_emulation(
         record['container_id'] = container_id
     if container_name:
         record['container_name'] = container_name
+    if setup:
+        record['setup'] = setup
 
     active_emulations.set(topology_id, record)
     return record
+
+
+async def fetch_setup_report(
+    topology_id: str,
+    emulation_id: str,
+    client: Optional["gRPCClient"] = None
+) -> Dict[str, Any]:
+    """Ask the agent what it built; a failed question gives an `unknown` report."""
+    def _ask() -> Dict[str, Any]:
+        agent = client or grpc_client_manager.get_or_create(topology_id)
+        return parse_setup_report(agent.get_status(emulation_id) if agent else None)
+
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(_ask), timeout=20.0)
+    except Exception as exc:
+        logger.warning("Could not read the setup report of emulation %s: %s", emulation_id, exc)
+        return parse_setup_report(None)
 
 
 def update_active_emulation(
@@ -9891,6 +9917,7 @@ async def start_emulation_endpoint(payload: EmulationStartRequest):
         emulation_id = f"emu-{topology_id}-{int(time.time())}"
         logger.warning("StartEmulation returned no emulation_id; generated %s", emulation_id)
 
+    setup = await fetch_setup_report(topology_id, emulation_id)
     record = record_active_emulation(
         topology_id=topology_id,
         emulation_id=emulation_id,
@@ -9899,6 +9926,7 @@ async def start_emulation_endpoint(payload: EmulationStartRequest):
         status_value="running",
         container_id=container_id,
         container_name=container_name,
+        setup=setup,
     )
 
     # Return fast for "already running" (avoid long infra/consul calls that can hang the UI).
@@ -9969,8 +9997,9 @@ async def start_emulation_endpoint(payload: EmulationStartRequest):
         asyncio.create_task(_warmup_running_controllers())
         return EmulationControlResponse(
             success=True,
-            message="Emulation already running",
+            message=start_message("Emulation already running", setup, prefix="Emulation already running"),
             emulation_id=emulation_id,
+            warnings=setup["warnings"],
         )
 
     async def _post_start_setup() -> None:
@@ -10102,8 +10131,9 @@ async def start_emulation_endpoint(payload: EmulationStartRequest):
 
     return EmulationControlResponse(
         success=True,
-        message=result.get('message', 'Emulation started successfully'),
-        emulation_id=emulation_id
+        message=start_message(result.get('message', 'Emulation started successfully'), setup),
+        emulation_id=emulation_id,
+        warnings=setup["warnings"]
     )
 
 
@@ -10294,6 +10324,7 @@ async def apply_topology_changes_endpoint(
         'links_updated': 0
     }
     rollback_stack: List[Tuple[str, Dict[str, Any]]] = []
+    warnings: List[str] = []
 
     async def rollback_operations():
         for action, data in reversed(rollback_stack):
@@ -10407,7 +10438,9 @@ async def apply_topology_changes_endpoint(
                 'y': node_delta.y
             }
 
-            if not await add_device_to_emulation(topology_id, device_payload, client=grpc_client_instance):
+            if not await add_device_to_emulation(
+                topology_id, device_payload, client=grpc_client_instance, warnings=warnings
+            ):
                 await rollback_operations()
                 raise HTTPException(
                     status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -10589,11 +10622,14 @@ async def apply_topology_changes_endpoint(
     sync_topology_infrastructure_to_consul(topology_id)
 
     message = f"Applied staged changes to topology {topology_id}"
+    if warnings:
+        message += " with warnings: " + "; ".join(warnings)
     return ApplyChangesResponse(
         success=True,
         message=message,
         applied=results,
-        rollback_performed=False
+        rollback_performed=False,
+        warnings=warnings
     )
 
 
@@ -10912,7 +10948,11 @@ async def get_emulation_status(emulation_id: str):
             ) from exc
         raise
 
-    update_active_emulation(emulation_id, status=status_data.get('status'))
+    update_active_emulation(
+        emulation_id,
+        status=status_data.get('status'),
+        setup=parse_setup_report(status_data)
+    )
     return EmulationStatusResponse(**status_data)
 
 
@@ -11141,7 +11181,10 @@ async def add_runtime_device(payload: EmulationRuntimeAddDeviceRequest):
     }
 
     grpc_client_instance = await asyncio.to_thread(require_grpc_client, topology_id=topology_id)
-    runtime_name = await add_device_to_emulation(topology_id, device_payload, client=grpc_client_instance)
+    warnings: List[str] = []
+    runtime_name = await add_device_to_emulation(
+        topology_id, device_payload, client=grpc_client_instance, warnings=warnings
+    )
     if not runtime_name:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Failed to add device to emulation")
 
@@ -11152,6 +11195,8 @@ async def add_runtime_device(payload: EmulationRuntimeAddDeviceRequest):
         "runtime_name": runtime_name,
         "device_type": device_type,
         "properties": properties,
+        "docker_fallback": bool(warnings),
+        "warnings": warnings,
     }
 
 
@@ -11571,10 +11616,15 @@ async def sync_emulation(topology_id: str):
     except Exception as exc:
         logger.error("Failed to publish emulation.synced event: %s", exc)
 
-    message = f"Topology {topology_id} synchronized successfully"
+    # A failed incremental sync restarts the emulation, which can come back incomplete.
+    setup = (info.get('setup') if results.get('fallback_restart') else None) or {'warnings': []}
+    message = start_message(
+        f"Topology {topology_id} synchronized successfully", setup, prefix=f"Topology {topology_id} restarted"
+    )
     return {
         'success': True,
         'message': message,
+        'warnings': setup['warnings'],
         'topology_id': topology_id,
         'sync_results': results
     }
@@ -11738,6 +11788,7 @@ async def add_device_to_emulation(
     topology_id: str,
     device_data: Dict,
     client: Optional["gRPCClient"] = None,
+    warnings: Optional[List[str]] = None,
 ) -> Optional[str]:
     """
     Add a new device to running emulation
@@ -11745,10 +11796,12 @@ async def add_device_to_emulation(
     Args:
         topology_id: Topology ID
         device_data: Device data from database
+        warnings: Receives a line when a Docker device runs as a plain host instead
     """
     try:
         client = client or require_grpc_client(topology_id=topology_id)
         grpc_rpc_timeout_s = _grpc_runtime_timeout_seconds()
+        docker_fallback = False
         device_name = device_data.get('name')
         device_type = device_data.get('type', device_data.get('device_type', ''))
         device_properties = device_data.get('properties', {})
@@ -11964,6 +12017,7 @@ async def add_device_to_emulation(
                     if key not in ['ip', 'ip6', 'mac', 'default_route']:
                         fallback.params[key] = str(value)
                 fallback.params['docker_fallback'] = 'true'
+                docker_fallback = True
                 attach_common_params(fallback.params)
                 response = client.stub.AddHost(fallback, timeout=grpc_rpc_timeout_s)
 
@@ -11989,6 +12043,13 @@ async def add_device_to_emulation(
                 if device_name:
                     client.node_id_to_runtime[device_name] = runtime_name
                 client.node_id_to_runtime[runtime_name] = runtime_name
+            if docker_fallback:
+                if warnings is not None:
+                    warnings.append(f"{device_name} runs as a plain host instead of a Docker container")
+                emulation_id = (active_emulations.get(topology_id) or {}).get('emulation_id')
+                if emulation_id:
+                    setup = await fetch_setup_report(topology_id, emulation_id, client)
+                    update_active_emulation(emulation_id, setup=setup)
             return runtime_name
         else:
             logger.error(f"Failed to add device {device_name}: {response.message}")
@@ -12316,6 +12377,7 @@ async def restart_emulation_with_topology(
         return None
 
     new_emulation_id = start_result.get('emulation_id')
+    setup = await fetch_setup_report(topology_id, new_emulation_id, client)
     record_active_emulation(
         topology_id=topology_id,
         emulation_id=new_emulation_id,
@@ -12323,7 +12385,8 @@ async def restart_emulation_with_topology(
         options=active_record.get('options') or {},
         status_value="running",
         container_id=active_record.get('container_id'),
-        container_name=active_record.get('container_name')
+        container_name=active_record.get('container_name'),
+        setup=setup
     )
 
     try:

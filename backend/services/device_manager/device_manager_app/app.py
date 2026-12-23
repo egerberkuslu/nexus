@@ -185,6 +185,7 @@ class DeviceResponse(BaseModel):
     status: str
     created_at: datetime
     topology_id: Optional[str] = None
+    warnings: List[str] = []
 
 
 class LinkConfig(BaseModel):
@@ -456,6 +457,8 @@ async def add_device(
             "created_at": datetime.utcnow(),
             "topology_id": resolved_topology_id,
             "runtime_name": runtime_name,
+            # E.g. a Docker device which runs as a plain host.
+            "warnings": result.get("warnings") or [],
         }
         device_registry[device.name] = device_data
 

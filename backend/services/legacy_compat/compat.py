@@ -9,7 +9,10 @@ migrated to the microservice split behind nginx. Those calls now hit a dead
 
 This service revives :5000: it answers every legacy endpoint the frontend calls,
 mapping to the real microservices where an equivalent exists and returning a
-valid, graceful empty payload otherwise, always with CORS headers (the browser
+valid, graceful empty payload otherwise for reads. A write (POST, PUT, DELETE) which
+no backend carried out answers success=false with HTTP 501, 502 when the backend is
+down, or the backend's own error code. Known gap: an empty answer to a read can also
+mean that the service behind it is down. Answers always come with CORS headers (the browser
 calls :5000 cross-origin from the :80 page). No frontend rebuild needed.
 
 Runs as a dependency-free stdlib HTTP server (tiny image), on the nexus docker
@@ -94,6 +97,8 @@ class H(BaseHTTPRequestHandler):
     def route(self, method):
         path = self.path.split("?")[0].rstrip("/") or "/"
         body = self._body()
+        # The canned answers below describe state; they must not confirm a write.
+        read = method == "GET"
 
         # ---- storage: topologies (map to topology-service) ----
         if path == "/api/storage/topologies":
@@ -139,8 +144,7 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/storage/configurations":
             if method == "GET":
                 return self._send(200, {"success": True, "configurations": []})
-            if method == "POST":
-                return self._send(200, {"success": True})
+            # A write falls through to the generic handler, which reports the failure.
 
         # ---- snapshots (map to snapshot-service, wrap) ----
         if path == "/api/snapshots" or path.startswith("/api/snapshots"):
@@ -152,7 +156,7 @@ class H(BaseHTTPRequestHandler):
                     else (d.get("snapshots") if isinstance(d, dict) else []) or []
                 )
                 return self._send(200, {"success": True, "snapshots": snaps})
-            if method == "POST":
+            if method == "POST" and path in ("/api/snapshots", "/api/snapshots/create"):
                 try:
                     payload = json.loads(body or b"{}")
                 except Exception:
@@ -165,7 +169,7 @@ class H(BaseHTTPRequestHandler):
         # .hosts.map, .links) WITHOUT null-guards, so every such field MUST be
         # present and well-typed or the whole React tree throws and unmounts
         # (white screen). Ship a complete, safe, empty shape.
-        if path == "/api/network/status":
+        if read and path == "/api/network/status":
             st, d = _req("GET", f"{ORCH}/api/emulation/active")
             active = bool(d) if d else False
             return self._send(
@@ -184,7 +188,7 @@ class H(BaseHTTPRequestHandler):
             )
 
         # ---- full topology ----
-        if path == "/api/topology/full":
+        if read and path == "/api/topology/full":
             return self._send(
                 200,
                 {
@@ -206,7 +210,7 @@ class H(BaseHTTPRequestHandler):
             )
 
         # ---- controller endpoints ----
-        if path.startswith("/api/controller/"):
+        if read and path.startswith("/api/controller/"):
             return self._send(
                 200,
                 {
@@ -219,13 +223,13 @@ class H(BaseHTTPRequestHandler):
             )
 
         # ---- switch available (static OVS-style list) ----
-        if path == "/api/switch/available":
+        if read and path == "/api/switch/available":
             return self._send(
                 200, {"success": True, "switches": ["ovs", "ovsk", "lxbr"]}
             )
 
         # ---- LLM status / generation (best-effort via ai-gateway) ----
-        if path == "/api/llm/status":
+        if read and path == "/api/llm/status":
             st, d = _req("GET", f"{AI_GW}/health")
             return self._send(
                 200,
@@ -244,13 +248,24 @@ class H(BaseHTTPRequestHandler):
                 },
             )
 
-        if path == "/api/test":
+        if read and path == "/api/test":
             return self._send(200, {"success": True, "message": "compat :5000 alive"})
 
         # ---- generic fallback: proxy to topology-service, then graceful empty ----
         st, d = _req(method, f"{TOPOLOGY}{path}", body if body else None)
         if st and 200 <= st < 300:
             return self._send(st, d if d is not None else {"success": True})
+        if not read:
+            if st in (404, 405):
+                code, reason = 501, "no backend for it"
+            elif st >= 400:
+                code, reason = st, f"backend answered HTTP {st}"
+            else:
+                code, reason = 502, "backend unreachable"
+            return self._send(
+                code,
+                {"success": False, "error": f"{method} {path} failed: {reason}", "detail": d},
+            )
         return self._send(
             200,
             {"success": True, "data": [], "note": "compat: no backend for %s" % path},

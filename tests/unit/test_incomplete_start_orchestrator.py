@@ -198,7 +198,9 @@ def test_docker_fallback_is_in_the_answer_and_the_record(app, docker_works):
     answer = asyncio.run(app.add_runtime_device(body))
     assert answer["success"] is True
     assert answer["docker_fallback"] is (not docker_works)
-    assert bool(answer["warnings"]) is (not docker_works)
+    assert answer["warnings"] == (
+        [] if docker_works else ["d1 runs as a plain host instead of a Docker container"]
+    )
     setup = app.active_emulations.get("t1")["setup"]
     assert setup["docker_fallback_devices"] == ([] if docker_works else ["d1"])
 
@@ -251,6 +253,7 @@ def test_live_type_which_becomes_a_plain_host(app, kind):
 def test_live_container_of_an_unsupported_type_gives_both_warnings(app):
     answer, _ = live_add(app, "ap", dockerized=True)
     assert len(answer["warnings"]) == 2
+    assert answer["warnings"][1] == "d1 runs as a plain host instead of a Docker container"
     assert answer["docker_fallback"] is True
 
 

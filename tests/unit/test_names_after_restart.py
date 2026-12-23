@@ -141,6 +141,29 @@ ACTIONS = [
 ]
 
 
+def swapped(action):
+    """The same action with the station as the first end of the link."""
+
+    async def run(app):
+        LINK.update(source_node_id="id-s", target_node_id="id-h")
+        try:
+            return await action(app)
+        finally:
+            LINK.update(source_node_id="id-h", target_node_id="id-s")
+
+    return run
+
+
+async def runtime_link_from_station(app):
+    body = app.EmulationRuntimeAddLinkRequest(topology_id="t1", node1="station-10", node2="h1")
+    return (await app.add_runtime_link(body))["success"]
+
+
+async def add_without_type(app):
+    device = {"id": "id-n", "name": "no-type-10", "type": "", "properties": {}}
+    return bool(await app.add_device_to_emulation("t1", device))
+
+
 async def filtered_list(app):
     await app.list_emulation_devices(device_type="host", topology_id="t1")
 
@@ -165,7 +188,12 @@ def test_partly_filled_map(world, before, action):
     assert asyncio.run(run()) is True
 
 
-@pytest.mark.parametrize("action", ACTIONS)
+@pytest.mark.parametrize(
+    "action",
+    ACTIONS
+    + [runtime_link_from_station, add_without_type]
+    + [swapped(a) for a in (add_link, remove_link, sync_link)],
+)
 def test_the_question_does_not_run_on_the_event_loop(world, action):
     async def run():
         assert await action(world.app) is True

@@ -693,7 +693,6 @@ class DecisionEngine:
                 if EMIT_NOOP_DECISIONS:
                     self._emit_noop("mano_policy", msg)
                 continue
-            model = self.assignments.get("mano_policy")
             try:
                 (
                     topology_id,
@@ -729,7 +728,8 @@ class DecisionEngine:
                     "target": {"x": float(ax), "y": float(ay), "z": float(az)},
                     "model": {
                         "task": "mano_policy",
-                        "model_id": (model.model_id if model else "builtin"),
+                        # Not the assigned mano_policy model: it has no say here.
+                        "model_id": "builtin",
                         "name": "rssi_reposition",
                     },
                 }

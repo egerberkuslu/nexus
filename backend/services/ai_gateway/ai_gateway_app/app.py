@@ -694,7 +694,7 @@ def _builtin_ml_models() -> List[Dict[str, Any]]:
             "name": "Baseline: No-Op",
             "framework": "builtin",
             "algorithm": "noop",
-            "description": "Produces no MANO actions (safe default).",
+            "description": "No MANO scaling actions (safe default). The Decision Engine still repositions a device whose link is weak; set MANO_REPOSITION_ENABLED=0 there to stop that too.",
         },
         {
             "id": "ml_builtin_mano_proact",

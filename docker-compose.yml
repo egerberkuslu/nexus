@@ -1542,6 +1542,9 @@ services:
       - KAFKA_ALERTS_SECURITY_TOPIC=${KAFKA_ALERTS_SECURITY_TOPIC:-alerts.security}
       - KAFKA_ACTIONS_ROUTING_TOPIC=${KAFKA_ACTIONS_ROUTING_TOPIC:-actions.routing}
       - KAFKA_ACTIONS_MANO_TOPIC=${KAFKA_ACTIONS_MANO_TOPIC:-actions.mano}
+      # RSSI reposition of devices with a weak link. It runs whatever mano_policy model is
+      # assigned, noop included. Only 0, false or no turns it off.
+      - MANO_REPOSITION_ENABLED=${MANO_REPOSITION_ENABLED:-1}
       - AI_GATEWAY_URL=${AI_GATEWAY_URL:-http://ai-gateway-service:8014}
     ports:
       - 8017:8017

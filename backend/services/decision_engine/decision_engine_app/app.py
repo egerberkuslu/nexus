@@ -24,7 +24,7 @@ from statistics import median
 from typing import Any, Deque, Dict, Optional, Tuple
 
 import httpx
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from shared.messaging.kafka_consumer import CaduceusKafkaConsumer
@@ -326,6 +326,18 @@ class DecisionEngine:
             self.producer.disconnect()
         except Exception:
             pass
+
+    def stopped_threads(self) -> list[str]:
+        """Names of the consumer and decision loops which should run but do not."""
+        alive = {t.name: t.is_alive() for t in self._threads}
+        consumer = self._consumer
+        alive["consumer"] = bool(
+            consumer
+            and consumer.running
+            and consumer.consumer_thread
+            and consumer.consumer_thread.is_alive()
+        )
+        return sorted(name for name, ok in alive.items() if not ok)
 
     def stats(self) -> Dict[str, Any]:
         with self._stats_lock:
@@ -770,10 +782,16 @@ async def _shutdown() -> None:
 
 
 @app.get("/health")
-async def health() -> Dict[str, Any]:
+async def health(response: Response) -> Dict[str, Any]:
+    """503 when the engine or one of its threads stopped. Does not test Kafka itself."""
+    stopped = engine.stopped_threads()
+    running = engine._running and not stopped
+    if not running:
+        response.status_code = 503
     return {
-        "status": "ok",
-        "running": True,
+        "status": "ok" if running else "degraded",
+        "running": running,
+        "stopped_threads": stopped,
         "kafka_topic": KAFKA_INPUT_TOPIC,
         "ai_gateway": AI_GATEWAY_URL,
     }

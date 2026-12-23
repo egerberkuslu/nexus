@@ -104,3 +104,31 @@ def test_noop_text_names_the_reposition():
     entry = source[start : source.index("}", start)]
     assert "Produces no MANO actions" not in entry
     assert "MANO_REPOSITION_ENABLED" in entry
+
+
+def health(mod):
+    response = types.SimpleNamespace(status_code=200)
+    body = asyncio.run(mod.health(response))
+    return response.status_code, body
+
+
+def test_health_before_start_and_after_stop(engine_module):
+    code, body = health(engine_module)
+    assert (code, body["running"], body["status"]) == (503, False, "degraded")
+    engine_module.engine.start()
+    code, body = health(engine_module)
+    assert (code, body["running"], body["status"]) == (200, True, "ok")
+    engine_module.engine.stop()
+    assert health(engine_module)[1]["running"] is False
+
+
+def test_health_when_the_consumer_or_a_loop_died(engine_module):
+    engine = engine_module.engine
+    engine.start()
+    engine._consumer.disconnect()
+    code, body = health(engine_module)
+    assert (code, body["running"]) == (503, False)
+    assert body["stopped_threads"] == ["consumer"]
+
+    engine._threads.append(threading.Thread(target=lambda: None, name="mano"))
+    assert "mano" in health(engine_module)[1]["stopped_threads"]

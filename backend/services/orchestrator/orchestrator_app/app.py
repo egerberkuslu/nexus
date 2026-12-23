@@ -11816,7 +11816,10 @@ async def add_device_to_emulation(
         notes: List[str] = []
         device_name = device_data.get('name')
         device_type = device_data.get('type', device_data.get('device_type', ''))
-        device_properties = device_data.get('properties', {})
+        # A docker_fallback which comes in is left over from another emulation.
+        device_properties = {
+            key: value for key, value in device_data.get('properties', {}).items() if key != 'docker_fallback'
+        }
         device_id = device_data.get('id') or device_properties.get('node_id') or device_data.get('node_id')
         docker_fallback = is_true(device_properties.get('dockerized')) and device_type.lower() not in ('docker', 'container')
         built_as = device_type.lower()

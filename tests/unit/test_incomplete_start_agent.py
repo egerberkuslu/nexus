@@ -72,6 +72,37 @@ def test_two_devices_with_one_name_are_not_two_devices(agent, protobufs):
     assert json.loads(meta["missing_devices"]) == ["h1"]
 
 
+@pytest.mark.parametrize("failing, missing", [({1}, ["h1"]), ({2}, ["h1"]), ({1, 2}, ["h1", "h1"])])
+def test_two_devices_with_one_name_and_a_failure(
+    agent, protobufs, monkeypatch, failing, missing
+):
+    pb = protobufs
+    build = agent.FakeNet.addHost
+    calls = []
+
+    def flaky(self, name, **params):
+        calls.append(name)
+        if len(calls) in failing:
+            raise RuntimeError("cannot create it")
+        return build(self, name, **params)
+
+    monkeypatch.setattr(agent.FakeNet, "addHost", flaky)
+    topo = pb.TopologyDefinition(
+        devices=[device(pb, "h1", "host"), device(pb, "h1", "host")]
+    )
+    _, meta, _ = start(agent, topo)
+    assert json.loads(meta["missing_devices"]) == missing
+
+
+@pytest.mark.parametrize("dockerized", [True, False])
+def test_old_fallback_mark_in_the_topology_is_not_a_fallback(agent, protobufs, dockerized):
+    pb = protobufs
+    host = device(pb, "d1", "host", dockerized=dockerized, docker_fallback="true")
+    _, meta, _ = start(agent, pb.TopologyDefinition(devices=[host]))
+    assert json.loads(meta["docker_fallback_devices"]) == []
+    assert meta["setup_status"] == "complete"
+
+
 @pytest.mark.parametrize("reply", ["Not connected.", "command failed: No such device (-19)"])
 @pytest.mark.parametrize("realistic", [False, True])
 def test_unassociated_station(

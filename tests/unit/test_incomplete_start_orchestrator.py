@@ -262,6 +262,9 @@ def test_live_container_of_an_unsupported_type_gives_both_warnings(app):
         ("station", {"dockerized": "false"}),
         ("docker", {"dockerized": True}),
         ("container", {}),
+        # Left over from an earlier emulation: it says nothing about this device.
+        ("host", {"docker_fallback": "true"}),
+        ("docker", {"docker_fallback": "true"}),
     ],
 )
 def test_live_device_as_requested_has_no_warning(app, kind, properties):

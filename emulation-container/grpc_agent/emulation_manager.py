@@ -1343,9 +1343,11 @@ class EmulationManager:
 
             logger.info(f"Processing device: name={device.name}, type={device.type}, properties={dict(device.properties)}")
             # Two devices with one runtime name end up as a single reachable node.
-            if self._add_device(device) is False or device.name in built_names:
+            built = self._add_device(device) is not False
+            if not built or device.name in built_names:
                 self.setup_report['missing_devices'].append(self._display_name(device.name))
-            built_names.add(device.name)
+            if built:
+                built_names.add(device.name)
 
         logger.info(f"Node ID to Name mapping created: {json.dumps(self.node_id_to_name, indent=2)}")
 
@@ -1467,6 +1469,8 @@ class EmulationManager:
             logger.info(f"Adding device in _add_device: {name} of type {device_type}")
 
             raw_properties = dict(device.properties)
+            # Set below for this start; one which comes in is left over from another.
+            raw_properties.pop('docker_fallback', None)
             properties = {}
             for key, value in raw_properties.items():
                 if isinstance(value, str):

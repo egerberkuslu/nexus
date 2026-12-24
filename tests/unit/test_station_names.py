@@ -228,6 +228,16 @@ def test_a_similar_name_is_used_only_after_the_agent_was_asked(grpc_client):
     assert grpc_client.resolve_runtime_name("B", "station-10", client) == "w99999999"
 
 
+@pytest.mark.parametrize("asked", ["core-1", "station-10"])
+def test_a_similar_name_is_not_used_when_the_agent_did_not_answer(grpc_client, asked):
+    client = SimpleNamespace(
+        node_id_to_runtime={"Core 1": "core-1-ab12", "Station-10": "d-aaaa"},
+        names_read_at=float("-inf"),
+        list_devices=lambda: None,
+    )
+    assert grpc_client.resolve_runtime_name("B", asked, client) not in ("core-1-ab12", "d-aaaa")
+
+
 def test_an_id_is_not_taken_for_a_name(grpc_client):
     client = SimpleNamespace(
         node_id_to_runtime={"1": "h1"}, names_read_at=time.monotonic()

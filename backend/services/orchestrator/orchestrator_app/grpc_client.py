@@ -194,7 +194,9 @@ def resolve_runtime_name(
             client.list_devices()
             mapping = client.node_id_to_runtime
             runtime = _known_runtime_name(mapping, node_id, display_name)
-    return runtime or _similar_runtime_name(mapping, display_name) or derived
+        if not runtime and time.monotonic() - client.names_read_at <= NAMES_TRUST_SECONDS:
+            runtime = _similar_runtime_name(mapping, display_name)
+    return runtime or derived
 
 
 def parse_ip_link_interfaces(stdout: str) -> List[str]:

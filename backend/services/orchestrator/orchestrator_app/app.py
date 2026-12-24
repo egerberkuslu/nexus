@@ -11160,8 +11160,9 @@ async def add_runtime_device(payload: EmulationRuntimeAddDeviceRequest):
 
     This is the stable HTTP southbound API used by Device Manager / MANO.
 
-    A running emulation gets a real container only for the types docker and container. The
-    property dockerized and the types ap and p4switch give a plain device: read `warnings`.
+    A running emulation gets a real container for the types docker, container and station.
+    For any other type the property dockerized has no effect, and the types ap and p4switch
+    give a plain host: read `warnings`.
     """
     topology_id = (payload.topology_id or "").strip()
     if not topology_id:
@@ -11821,7 +11822,8 @@ async def add_device_to_emulation(
             key: value for key, value in device_data.get('properties', {}).items() if key != 'docker_fallback'
         }
         device_id = device_data.get('id') or device_properties.get('node_id') or device_data.get('node_id')
-        docker_fallback = is_true(device_properties.get('dockerized')) and device_type.lower() not in ('docker', 'container')
+        # The agent builds every live station as a container (DockerSta).
+        docker_fallback = is_true(device_properties.get('dockerized')) and device_type.lower() not in ('docker', 'container', 'station')
         built_as = device_type.lower()
 
         logger.info(f"Adding device {device_name} (type: {device_type}) to emulation for topology {topology_id}")

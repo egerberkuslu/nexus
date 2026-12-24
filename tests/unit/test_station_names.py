@@ -169,3 +169,34 @@ def test_both_images_carry_the_same_function():
         AGENT_DIR / "station_names.py",
     ]
     assert copies[0].read_bytes() == copies[1].read_bytes()
+
+
+@pytest.mark.parametrize(
+    "asked, known", [("Station-10", "station-10"), ("station 10", "Station-10")]
+)
+def test_name_is_found_however_it_is_written(grpc_client, asked, known):
+    client = SimpleNamespace(
+        node_id_to_runtime={known: "w12345678", "id-1": "w12345678"},
+        names_read_at=time.monotonic(),
+    )
+    assert grpc_client.resolve_runtime_name(None, asked, client) == "w12345678"
+
+
+def test_two_devices_written_alike_are_not_mixed_up(grpc_client):
+    client = SimpleNamespace(
+        node_id_to_runtime={"Station-10": "w1", "station 10": "w2"},
+        names_read_at=time.monotonic(),
+    )
+    got = grpc_client.resolve_runtime_name(None, "station-10", client)
+    assert got not in ("w1", "w2")
+    assert grpc_client.resolve_runtime_name(None, "Station-10", client) == "w1"
+
+
+@pytest.mark.parametrize("empty", [None, ""])
+def test_empty_id_or_name_finds_no_device(grpc_client, empty):
+    client = SimpleNamespace(
+        node_id_to_runtime={"": "other", None: "other", "h1": "h1"},
+        names_read_at=time.monotonic(),
+    )
+    assert grpc_client.resolve_runtime_name(empty, "h1", client) == "h1"
+    assert grpc_client.resolve_runtime_name("id-9", empty, client) != "other"

@@ -232,7 +232,7 @@ def live_add(app, kind, **properties):
 
 
 @pytest.mark.parametrize("flag", [True, "true", "1", " Yes "])
-@pytest.mark.parametrize("kind", ["host", "switch", "router", "accesspoint", "station"])
+@pytest.mark.parametrize("kind", ["host", "switch", "router", "accesspoint"])
 def test_live_device_asked_for_as_container_is_not_one(app, kind, flag):
     answer, request = live_add(app, kind, dockerized=flag)
     assert answer["docker_fallback"] is True
@@ -263,6 +263,8 @@ def test_live_container_of_an_unsupported_type_gives_both_warnings(app):
         ("host", {}),
         ("host", {"dockerized": False}),
         ("station", {"dockerized": "false"}),
+        # The agent builds every live station as a container (DockerSta).
+        ("station", {"dockerized": True}),
         ("docker", {"dockerized": True}),
         ("container", {}),
         # Left over from an earlier emulation: it says nothing about this device.

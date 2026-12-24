@@ -137,6 +137,28 @@ def runtime_link_key(node1_id: str, node2_id: str) -> str:
     return f"{ordered[0]}__{ordered[1]}"
 
 
+def _known_runtime_name(
+    mapping: Dict[str, str], node_id: Optional[str], display_name: Optional[str]
+) -> Optional[str]:
+    """Look a device up by its id, by its name, then by its name as runtime names are written.
+
+    An empty id or name identifies no device, whatever the map holds under that key.
+    """
+    for key in (node_id, display_name):
+        if key and mapping.get(key):
+            return mapping[key]
+    if not display_name:
+        return None
+    # `Station-10` and `station-10` are one runtime name, so one of them finds the other.
+    wanted = _sanitize_display_name(display_name)
+    found = {
+        runtime
+        for key, runtime in mapping.items()
+        if key and runtime and _sanitize_display_name(key) == wanted
+    }
+    return found.pop() if len(found) == 1 else None
+
+
 def resolve_runtime_name(
     node_id: Optional[str],
     display_name: Optional[str],
@@ -151,14 +173,14 @@ def resolve_runtime_name(
     mapping = getattr(client, "node_id_to_runtime", None)
     if mapping is None:
         return derived
-    runtime = mapping.get(node_id) or mapping.get(display_name)
+    runtime = _known_runtime_name(mapping, node_id, display_name)
     if not runtime and not device_type and len(derived) > STATION_NAME_MAX_LEN:
         # A long name of a device which may be a station cannot be derived without its
         # type, and the map of a new client is empty or partly filled: ask the agent.
         if time.monotonic() - client.names_read_at > NAMES_TRUST_SECONDS:
             client.list_devices()
             mapping = client.node_id_to_runtime
-            runtime = mapping.get(node_id) or mapping.get(display_name)
+            runtime = _known_runtime_name(mapping, node_id, display_name)
     return runtime or derived
 
 

@@ -140,13 +140,22 @@ def runtime_link_key(node1_id: str, node2_id: str) -> str:
 def _known_runtime_name(
     mapping: Dict[str, str], node_id: Optional[str], display_name: Optional[str]
 ) -> Optional[str]:
-    """Look a device up by its id, by its name, then by its name as runtime names are written.
+    """Look a device up by its id, then by its name.
 
     An empty id or name identifies no device, whatever the map holds under that key.
     """
     for key in (node_id, display_name):
         if key and mapping.get(key):
             return mapping[key]
+    return None
+
+
+def _similar_runtime_name(mapping: Dict[str, str], display_name: Optional[str]) -> Optional[str]:
+    """Look a device up by its name as runtime names are written.
+
+    Only for a name the map does not hold after the agent was asked: in a partly filled map
+    the one similar name can belong to another device.
+    """
     if not display_name:
         return None
     # `Station-10` and `station-10` are one runtime name, so one of them finds the other.
@@ -154,7 +163,11 @@ def _known_runtime_name(
     found = {
         runtime
         for key, runtime in mapping.items()
-        if key and runtime and _sanitize_display_name(key) == wanted
+        # The first letter keeps the id `1`, written `n1`, apart from a device named n1.
+        if key
+        and runtime
+        and _sanitize_display_name(key) == wanted
+        and key.strip()[:1].lower() == display_name.strip()[:1].lower()
     }
     return found.pop() if len(found) == 1 else None
 
@@ -181,7 +194,7 @@ def resolve_runtime_name(
             client.list_devices()
             mapping = client.node_id_to_runtime
             runtime = _known_runtime_name(mapping, node_id, display_name)
-    return runtime or derived
+    return runtime or _similar_runtime_name(mapping, display_name) or derived
 
 
 def parse_ip_link_interfaces(stdout: str) -> List[str]:

@@ -42,7 +42,12 @@ def start_name(module, display_name, kind="station", node_id="n1", **properties)
         "t",
         {
             "nodes": [
-                {"id": node_id, "name": display_name, "device_type": kind, "properties": properties},
+                {
+                    "id": node_id,
+                    "name": display_name,
+                    "device_type": kind,
+                    "properties": properties,
+                },
                 {"id": "ap", "name": "ap1", "device_type": "ap"},
             ],
             "links": [{"source_node_id": node_id, "target_node_id": "ap"}],
@@ -78,7 +83,12 @@ def test_other_devices_keep_their_ten_character_names(grpc_client, kind):
 
 @pytest.mark.parametrize(
     "name, runtime",
-    [("sta1", "sta1"), ("station-1", "station-1"), ("Station 9", "station-9"), ("9sta", "n9sta")],
+    [
+        ("sta1", "sta1"),
+        ("station-1", "station-1"),
+        ("Station 9", "station-9"),
+        ("9sta", "n9sta"),
+    ],
 )
 def test_names_which_fit_do_not_change(grpc_client, name, runtime):
     assert start_name(grpc_client, name) == runtime
@@ -92,7 +102,8 @@ def test_dockerized_station_keeps_its_name_at_start(grpc_client, flag):
 
 def test_many_long_names_stay_distinct(grpc_client):
     names = {
-        start_name(grpc_client, f"station-{i}", node_id=f"n{i}") for i in range(10, 2010)
+        start_name(grpc_client, f"station-{i}", node_id=f"n{i}")
+        for i in range(10, 2010)
     }
     assert len(names) == 2000
 
@@ -120,7 +131,10 @@ def test_live_path_agrees_with_the_start_path(orchestrator, grpc_client, name):
 
 
 def test_live_path_long_name_is_the_same_as_before(orchestrator):
-    assert live_add(orchestrator, "station-10") == "w" + hashlib.sha1(b"n1").hexdigest()[:8]
+    assert (
+        live_add(orchestrator, "station-10")
+        == "w" + hashlib.sha1(b"n1").hexdigest()[:8]
+    )
 
 
 @pytest.mark.parametrize("name", ["sta1", "sta12345", "station-10"])
@@ -200,3 +214,22 @@ def test_empty_id_or_name_finds_no_device(grpc_client, empty):
     )
     assert grpc_client.resolve_runtime_name(empty, "h1", client) == "h1"
     assert grpc_client.resolve_runtime_name("id-9", empty, client) != "other"
+
+
+def test_a_similar_name_is_used_only_after_the_agent_was_asked(grpc_client):
+    client = SimpleNamespace(
+        node_id_to_runtime={"Station-10": "d-aaaa"}, names_read_at=float("-inf")
+    )
+
+    def list_devices():
+        client.node_id_to_runtime = {"Station-10": "d-aaaa", "B": "w99999999"}
+
+    client.list_devices = list_devices
+    assert grpc_client.resolve_runtime_name("B", "station-10", client) == "w99999999"
+
+
+def test_an_id_is_not_taken_for_a_name(grpc_client):
+    client = SimpleNamespace(
+        node_id_to_runtime={"1": "h1"}, names_read_at=time.monotonic()
+    )
+    assert grpc_client.resolve_runtime_name(None, "n1", client) == "n1"

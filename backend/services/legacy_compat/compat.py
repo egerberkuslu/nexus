@@ -7,12 +7,15 @@ original monolithic backend at http://localhost:5000/api/* and were never
 migrated to the microservice split behind nginx. Those calls now hit a dead
 :5000 port (ERR_CONNECTION_REFUSED), so those UI panels break.
 
-This service revives :5000: it answers every legacy endpoint the frontend calls,
-mapping to the real microservices where an equivalent exists and returning a
-valid, graceful empty payload otherwise for reads. A write (POST, PUT, PATCH, DELETE)
+This service revives :5000: it answers every legacy endpoint the frontend calls. It maps
+saved topologies, the list and creation of snapshots, and the network and LLM status to
+the real microservices, and passes most other paths to topology-service. Deleting and
+restoring a snapshot are not mapped and answer 501; every GET under /api/snapshots answers
+the list. Other reads without a backend answer a valid, graceful empty payload. A write (POST, PUT, PATCH, DELETE)
 which was not carried out answers success=false with an `error` text and this status:
 the backend's own code when it answered 4xx or 5xx, 501 when it has no such route, 502
-when it did not answer or redirected. The one exception is POST /api/llm/generate-topology,
+when it did not answer or sent a redirect which was not followed (a POST answered 301, 302
+or 303 is followed as a GET, whose answer counts). The one exception is POST /api/llm/generate-topology,
 which always answers 200 with success=false because its panel reads `error` only then.
 Known gaps: an empty answer to a read, or 404 for a single saved topology, can also mean
 that the service behind it is down; a body which is not JSON is passed on as {} by the
